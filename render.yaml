@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: deepak-portfolio-contact
+    runtime: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn app:app
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: SMTP_USERNAME
+        sync: false
+      - key: SMTP_APP_PASSWORD
+        sync: false
+      - key: CONTACT_RECIPIENT
+        sync: false
