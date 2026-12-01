@@ -1,76 +1,90 @@
-import os
-import re
-import smtplib
-from email.message import EmailMessage
 
-from flask import Flask, jsonify, request
+import os
+import json
+import urllib.request
+import urllib.error
+
+from flask import Flask, request, jsonify
 from flask_cors import CORS
 
 app = Flask(__name__)
-app.config["MAX_CONTENT_LENGTH"] = 16 * 1024  # 16 KB request limit
 
-# Only allow requests from your published portfolio.
-CORS(app, resources={r"/api/*": {"origins": [
-    "https://deepakcr777.github.io"
-]}})
-
-EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
-
-
-@app.get("/")
-def health():
-    return jsonify({"status": "ok", "service": "portfolio-contact-api"})
+CORS(
+    app,
+    resources={
+        r"/api/*": {
+            "origins": ["https://deepakcr777.github.io"]
+        }
+    }
+)
 
 
-@app.post("/api/contact")
+@app.route("/", methods=["GET"])
+def home():
+    return jsonify({"message": "Portfolio contact backend is running"})
+
+
+@app.route("/api/contact", methods=["POST", "OPTIONS"])
 def contact():
+    if request.method == "OPTIONS":
+        return "", 200
+
     data = request.get_json(silent=True) or {}
 
-    name = str(data.get("name", "")).strip()
-    sender_email = str(data.get("email", "")).strip()
-    subject = str(data.get("subject", "")).strip()
-    message = str(data.get("message", "")).strip()
+    name = data.get("name", "").strip()
+    email = data.get("email", "").strip()
+    subject = data.get("subject", "").strip()
+    message = data.get("message", "").strip()
 
-    if not all([name, sender_email, subject, message]):
-        return jsonify({"error": "Please complete all fields."}), 400
+    if not all([name, email, subject, message]):
+        return jsonify({"error": "Please fill in all fields"}), 400
 
-    if len(name) > 100 or len(sender_email) > 254 or len(subject) > 150 or len(message) > 5000:
-        return jsonify({"error": "One or more fields are too long."}), 400
+    api_key = os.environ.get("RESEND_API_KEY")
+    recipient = os.environ.get("CONTACT_RECIPIENT")
+    sender = os.environ.get("FROM_EMAIL", "onboarding@resend.dev")
 
-    if not EMAIL_RE.match(sender_email):
-        return jsonify({"error": "Please enter a valid email address."}), 400
+    if not api_key or not recipient:
+        return jsonify({"error": "Email service is not configured"}), 500
 
-    smtp_user = os.environ.get("SMTP_USERNAME")
-    smtp_password = os.environ.get("SMTP_APP_PASSWORD")
-    recipient = os.environ.get("CONTACT_RECIPIENT", smtp_user)
+    email_data = {
+        "from": sender,
+        "to": [recipient],
+        "reply_to": email,
+        "subject": f"Portfolio Contact: {subject}",
+        "text": (
+            f"Name: {name}\n"
+            f"Email: {email}\n"
+            f"Subject: {subject}\n\n"
+            f"Message:\n{message}"
+        )
+    }
 
-    if not smtp_user or not smtp_password or not recipient:
-        app.logger.error("Email environment variables are not configured.")
-        return jsonify({"error": "The contact service is not configured yet."}), 503
+    payload = json.dumps(email_data).encode("utf-8")
 
-    email = EmailMessage()
-    email["Subject"] = f"Portfolio contact: {subject}"
-    email["From"] = smtp_user
-    email["To"] = recipient
-    email["Reply-To"] = sender_email
-    email.set_content(
-        f"New message from your portfolio\n\n"
-        f"Name: {name}\n"
-        f"Email: {sender_email}\n"
-        f"Subject: {subject}\n\n"
-        f"Message:\n{message}\n"
+    req = urllib.request.Request(
+        "https://api.resend.com/emails",
+        data=payload,
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json"
+        },
+        method="POST"
     )
 
     try:
-        with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=15) as server:
-            server.login(smtp_user, smtp_password)
-            server.send_message(email)
-    except Exception:
-        app.logger.exception("Could not send portfolio contact email.")
-        return jsonify({"error": "Message could not be sent right now. Please try again later."}), 502
+        with urllib.request.urlopen(req, timeout=20) as response:
+            result = json.loads(response.read().decode("utf-8"))
 
-    return jsonify({"message": "Message sent successfully. Thank you for contacting me!"}), 200
+        return jsonify({
+            "success": True,
+            "message": "Message sent successfully"
+        }), 200
 
+    except urllib.error.HTTPError as error:
+        error_details = error.read().decode("utf-8", errors="replace")
+        print("Resend API error:", error.code, error_details)
+        return jsonify({"error": "Email could not be sent"}), 502
 
-if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", "5000")))
+    except Exception as error:
+        print("Email sending error:", str(error))
+        return jsonify({"error": "Email service temporarily unavailable"}), 502
